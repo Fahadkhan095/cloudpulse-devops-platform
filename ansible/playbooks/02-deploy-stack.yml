@@ -1,0 +1,33 @@
+---
+- name: Deploy CloudPulse App, Prometheus & Grafana Stack to Kubernetes
+  hosts: local
+  gather_facts: false
+  vars:
+    project_root: "{{ playbook_dir }}/../.."
+    namespace: "cloudpulse"
+
+  tasks:
+    - name: Verify Kubernetes cluster connectivity
+      ansible.builtin.command: kubectl cluster-info
+      changed_when: false
+
+    - name: Apply Kubernetes Manifests (Namespace, App, Prometheus, Grafana, HPA)
+      ansible.builtin.command: kubectl apply -f k8s/
+      args:
+        chdir: "{{ project_root }}"
+
+    - name: Wait for all Deployments to finish rolling out
+      ansible.builtin.command: kubectl rollout status deployment/{{ item }} -n {{ namespace }} --timeout=120s
+      loop:
+        - cloudpulse-web
+        - prometheus
+        - grafana
+
+    - name: Fetch Pods and Services status
+      ansible.builtin.command: kubectl get pods,svc -n {{ namespace }} -o wide
+      register: k8s_status
+      changed_when: false
+
+    - name: Print Cluster Status
+      ansible.builtin.debug:
+        var: k8s_status.stdout_lines

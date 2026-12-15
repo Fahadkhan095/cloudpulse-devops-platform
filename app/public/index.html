@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CloudPulse | Real-Time DevOps & Observability Platform</title>
+  <meta name="description" content="End-to-end Docker, Kubernetes, Terraform, Ansible, Prometheus & Grafana real-time monitoring dashboard.">
+  <link rel="stylesheet" href="style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+</head>
+<body>
+
+  <!-- Top Navigation -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-logo">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="M22 12h-4l-3 9L9 3l-3 9H2"/>
+          </svg>
+        </div>
+        <div>
+          <span class="brand-name">Cloud<strong>Pulse</strong></span>
+          <span class="brand-sub">DevOps Real-Time Observability</span>
+        </div>
+      </div>
+
+      <nav class="nav-links" id="navLinks">
+        <a href="#live-metrics">Live Telemetry</a>
+        <a href="#charts">Real-Time Charts</a>
+        <a href="#chaos-simulator">Traffic & Chaos</a>
+        <a href="#devops-stack">DevOps Stack</a>
+        <a href="#prometheus-raw">Prometheus /metrics</a>
+      </nav>
+
+      <div class="topbar-right">
+        <div class="sse-badge" id="sseBadge">
+          <span class="sse-dot"></span>
+          <span id="sseStatusText">SSE Connecting...</span>
+        </div>
+        <button class="menu-btn" id="menuBtn" aria-label="Menu">
+          <span></span><span></span><span></span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+
+    <!-- Hero & Cluster Identity Banner -->
+    <section class="hero-card">
+      <div class="hero-left">
+        <div class="stack-pills">
+          <span class="pill pill-docker">Docker</span>
+          <span class="pill pill-k8s">Kubernetes</span>
+          <span class="pill pill-tf">Terraform</span>
+          <span class="pill pill-ansible">Ansible</span>
+          <span class="pill pill-prom">Prometheus</span>
+          <span class="pill pill-graf">Grafana</span>
+        </div>
+        <h1>Real-Time Cloud Monitoring &amp; <span class="grad-text">DevOps Control Center</span></h1>
+        <p class="hero-desc">
+          Streaming live telemetry via <strong>Server-Sent Events (SSE)</strong> while exporting OpenMetrics to <strong>Prometheus</strong> &amp; <strong>Grafana</strong>.
+          Generate traffic, inject latency or faults, and watch every dashboard react instantaneously.
+        </p>
+        <div class="hero-meta">
+          <div class="meta-chip"><strong>Pod:</strong> <span id="metaPod">---</span></div>
+          <div class="meta-chip"><strong>IP:</strong> <span id="metaIp">---</span></div>
+          <div class="meta-chip"><strong>Node:</strong> <span id="metaNode">---</span></div>
+          <div class="meta-chip"><strong>Env:</strong> <span id="metaEnv">---</span></div>
+          <div class="meta-chip"><strong>Uptime:</strong> <span id="metaUptime">0s</span></div>
+        </div>
+      </div>
+
+      <div class="hero-right">
+        <div class="health-panel" id="healthPanel">
+          <span class="health-label">POD HEALTH STATUS</span>
+          <div class="health-state" id="healthState">HEALTHY</div>
+          <div class="health-sub" id="deployedByText">Kubernetes + Terraform + Ansible</div>
+          <div class="external-dashboards">
+            <a href="http://localhost:30091" target="_blank" rel="noopener" class="ext-link ext-prom" title="Prometheus UI (NodePort 30091)">
+              Prometheus UI ↗
+            </a>
+            <a href="http://localhost:30092" target="_blank" rel="noopener" class="ext-link ext-graf" title="Grafana Dashboards (NodePort 30092)">
+              Grafana Dashboards ↗
+            </a>
+          </div>
+          <p class="port-hint">Port-forwarded? Use <a href="http://localhost:9090" target="_blank" rel="noopener">:9090</a> (Prometheus) &amp; <a href="http://localhost:3000" target="_blank" rel="noopener">:3000</a> (Grafana)</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live KPI Metrics Grid -->
+    <section class="section" id="live-metrics">
+      <div class="section-head">
+        <div>
+          <span class="eyebrow">1-Second Real-Time Stream</span>
+          <h2>Live Application &amp; Infrastructure KPIs</h2>
+        </div>
+        <span class="timestamp-label">Last frame: <strong id="lastTimestamp">---</strong></span>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-top">
+            <span>Throughput (RPS)</span>
+            <span class="kpi-icon">⚡</span>
+          </div>
+          <div class="kpi-val" id="kpiRps">0</div>
+          <div class="kpi-foot">Total Requests: <strong id="kpiTotalReq">0</strong></div>
+        </div>
+
+        <div class="kpi-card">
+          <div class="kpi-top">
+            <span>P95 Latency</span>
+            <span class="kpi-icon">⏱️</span>
+          </div>
+          <div class="kpi-val" id="kpiLatency">0 ms</div>
+          <div class="kpi-foot">Avg Latency: <strong id="kpiAvgLatency">0 ms</strong></div>
+        </div>
+
+        <div class="kpi-card">
+          <div class="kpi-top">
+            <span>Error Rate (5xx)</span>
+            <span class="kpi-icon">🚨</span>
+          </div>
+          <div class="kpi-val" id="kpiErrorRate">0%</div>
+          <div class="kpi-foot">Total 5xx Errors: <strong id="kpiTotalErrors">0</strong></div>
+        </div>
+
+        <div class="kpi-card">
+          <div class="kpi-top">
+            <span>CPU Utilization</span>
+            <span class="kpi-icon">🔥</span>
+          </div>
+          <div class="kpi-val" id="kpiCpu">0%</div>
+          <div class="progress-bar"><div class="progress-fill cpu-fill" id="cpuBar" style="width: 12%"></div></div>
+        </div>
+
+        <div class="kpi-card">
+          <div class="kpi-top">
+            <span>Memory (RSS)</span>
+            <span class="kpi-icon">🧠</span>
+          </div>
+          <div class="kpi-val" id="kpiMem">0 MB</div>
+          <div class="kpi-foot">V8 Heap: <strong id="kpiHeap">0 MB</strong></div>
+        </div>
+
+        <div class="kpi-card kpi-highlight">
+          <div class="kpi-top">
+            <span>Orders Processed</span>
+            <span class="kpi-icon">🛒</span>
+          </div>
+          <div class="kpi-val" id="kpiOrders">0</div>
+          <div class="kpi-foot">Revenue: <strong id="kpiRevenue">$0.00</strong></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Real-Time Canvas Charts -->
+    <section class="section" id="charts">
+      <div class="section-head">
+        <div>
+          <span class="eyebrow">Live Time-Series Telemetry</span>
+          <h2>Real-Time Performance Graphs</h2>
+        </div>
+      </div>
+
+      <div class="charts-grid">
+        <div class="chart-card">
+          <div class="chart-header">
+            <h3>Throughput (Requests / sec) &amp; Active Connections</h3>
+            <span class="chart-legend">
+              <span class="dot-cyan"></span> RPS
+              <span class="dot-indigo"></span> Active Conns
+            </span>
+          </div>
+          <canvas id="rpsChart" width="600" height="220"></canvas>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-header">
+            <h3>CPU Usage (%) &amp; P95 Latency (ms)</h3>
+            <span class="chart-legend">
+              <span class="dot-amber"></span> CPU %
+              <span class="dot-rose"></span> P95 ms
+            </span>
+          </div>
+          <canvas id="perfChart" width="600" height="220"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- Workload & Chaos Engineering Simulator -->
+    <section class="section" id="chaos-simulator">
+      <div class="section-head">
+        <div>
+          <span class="eyebrow">Interactive Observability Testing</span>
+          <h2>Traffic Generator &amp; Chaos Engineering Controls</h2>
+        </div>
+      </div>
+
+      <div class="simulator-grid">
+        <div class="sim-card">
+          <h3>🚀 Load &amp; Traffic Simulation</h3>
+          <p>Send real requests to <code>/api/orders</code> across Kubernetes replicas to populate live RPS, Latency Histograms, and Grafana panels.</p>
+          <div class="sim-buttons">
+            <button class="btn btn-primary" onclick="sendTrafficBurst(20)">Send 20 Orders</button>
+            <button class="btn btn-secondary" onclick="sendTrafficBurst(60)">Burst 60 Orders</button>
+            <button class="btn btn-outline" id="autoTrafficBtn" onclick="toggleAutoTraffic()">▶ Start Auto-Traffic</button>
+          </div>
+        </div>
+
+        <div class="sim-card">
+          <h3>🧪 Chaos &amp; Fault Injection</h3>
+          <p>Inject faults to test Prometheus alerting, Grafana anomaly spikes, and Kubernetes Liveness self-healing.</p>
+          <div class="sim-buttons">
+            <button class="btn btn-warning" onclick="injectLatency(400)">+400ms Latency</button>
+            <button class="btn btn-danger" onclick="triggerErrorBurst(5)">Inject 5x HTTP 500</button>
+            <button class="btn btn-warning" onclick="triggerCpuSpike()">Trigger CPU Spike</button>
+            <button class="btn btn-danger" onclick="failLivenessProbe()">Fail K8s Liveness</button>
+            <button class="btn btn-outline" onclick="resetChaos()">Reset All</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Event Log Console -->
+      <div class="console-card">
+        <div class="console-bar">
+          <div class="dots"><span class="r"></span><span class="y"></span><span class="g"></span></div>
+          <span>CloudPulse Live Event Log</span>
+          <button onclick="clearLog()">Clear</button>
+        </div>
+        <pre class="console-body" id="eventLog">Connected to CloudPulse Observability Engine...</pre>
+      </div>
+    </section>
+
+    <!-- DevOps Architecture Stack -->
+    <section class="section" id="devops-stack">
+      <div class="section-head">
+        <div>
+          <span class="eyebrow">End-to-End Infrastructure Pipeline</span>
+          <h2>Full DevOps Stack Architecture</h2>
+        </div>
+      </div>
+
+      <div class="stack-grid">
+        <div class="stack-card">
+          <div class="stack-icon">🐳</div>
+          <h3>Docker</h3>
+          <p>Multi-purpose Alpine container (<code>Dockerfile</code>) + local full-stack <code>docker-compose.yml</code> with Prometheus &amp; Grafana.</p>
+        </div>
+        <div class="stack-card">
+          <div class="stack-icon">☸️</div>
+          <h3>Kubernetes</h3>
+          <p>Namespace <code>cloudpulse</code>, multi-replica Deployment with probes, HPA autoscaling, RBAC, and NodePort services.</p>
+        </div>
+        <div class="stack-card">
+          <div class="stack-icon">🟪</div>
+          <h3>Terraform</h3>
+          <p>Declarative IaC under <code>terraform/</code> provisioning the namespace, app, Prometheus RBAC, and Grafana dashboards.</p>
+        </div>
+        <div class="stack-card">
+          <div class="stack-icon">🅰️</div>
+          <h3>Ansible</h3>
+          <p>Playbooks in <code>ansible/playbooks/</code> automating Docker image build, K8s rollout verification, and traffic smoke tests.</p>
+        </div>
+        <div class="stack-card">
+          <div class="stack-icon">🔥</div>
+          <h3>Prometheus</h3>
+          <p>Scrapes <code>/metrics</code> every 5s via Kubernetes pod service discovery, recording histograms, RPS, CPU, and business metrics.</p>
+        </div>
+        <div class="stack-card">
+          <div class="stack-icon">📊</div>
+          <h3>Grafana</h3>
+          <p>Auto-provisioned Prometheus datasource and pre-built <strong>CloudPulse Observability Dashboard</strong> ready on first login.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Raw Prometheus /metrics Inspector -->
+    <section class="section" id="prometheus-raw">
+      <div class="section-head">
+        <div>
+          <span class="eyebrow">OpenMetrics Exposition Format</span>
+          <h2>Live Prometheus <code>/metrics</code> Endpoint</h2>
+        </div>
+        <button class="btn btn-outline btn-sm" onclick="fetchRawMetrics()">Refresh /metrics</button>
+      </div>
+      <div class="metrics-box">
+        <pre id="rawMetricsOutput">Click "Refresh /metrics" or wait for initial load...</pre>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="footer">
+    <p><strong>CloudPulse DevOps Platform</strong> &bull; Docker &bull; Kubernetes &bull; Terraform &bull; Ansible &bull; Prometheus &bull; Grafana</p>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

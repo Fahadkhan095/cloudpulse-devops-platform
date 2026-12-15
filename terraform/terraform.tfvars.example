@@ -1,0 +1,9 @@
+# Copy to terraform.tfvars to customize
+kubeconfig_path      = "~/.kube/config"
+kube_context         = ""
+namespace            = "cloudpulse"
+app_replicas         = 2
+app_image            = "cloudpulse-web:latest"
+app_node_port        = 30095
+prometheus_node_port = 30091
+grafana_node_port    = 30092

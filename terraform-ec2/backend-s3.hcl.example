@@ -1,0 +1,5 @@
+# Optional S3 remote backend for persistent Terraform state in CI/CD
+# Pass via: terraform init -backend-config=backend-s3.hcl
+bucket = "your-terraform-state-bucket"
+key    = "cloudpulse-ec2/terraform.tfstate"
+region = "us-east-1"

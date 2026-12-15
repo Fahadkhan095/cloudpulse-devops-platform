@@ -1,0 +1,372 @@
+name: CloudPulse End-to-End CI/CD Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Pipeline action (deploy or destroy EC2)"
+        required: true
+        default: "deploy"
+        type: choice
+        options:
+          - deploy
+          - destroy
+      deploy_mode:
+        description: "Runtime on EC2 (k3s Kubernetes or Docker Compose)"
+        required: true
+        default: "k3s"
+        type: choice
+        options:
+          - k3s
+          - compose
+
+permissions:
+  id-token: write
+  contents: read
+  packages: write
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+  DEPLOY_MODE: ${{ inputs.deploy_mode || 'k3s' }}
+
+jobs:
+  # ============================================================================
+  # STAGE 1: CI - Validate App, Docker, Terraform, Ansible & Kubernetes
+  # ============================================================================
+  ci_validate:
+    name: "1. CI Validate & Test Stack"
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.action == 'deploy' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Syntax check & live smoke test Node.js server
+        run: |
+          node --check app/server.js
+          node app/server.js &
+          SERVER_PID=$!
+          sleep 2
+          curl -sf http://127.0.0.1:8080/healthz | grep -q "HEALTHY"
+          curl -sf http://127.0.0.1:8080/ready | grep -q "READY"
+          curl -sf http://127.0.0.1:8080/api/orders | grep -q "ORD-"
+          curl -sf http://127.0.0.1:8080/metrics | grep -q "cloudpulse_http_requests_total"
+          kill $SERVER_PID || true
+
+      - name: Validate Docker image build
+        run: docker build -t cloudpulse-web:ci .
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.8.0"
+
+      - name: Validate Terraform (Kubernetes & EC2 modules)
+        run: |
+          terraform -chdir=terraform fmt -check
+          terraform -chdir=terraform init -backend=false
+          terraform -chdir=terraform validate
+
+          terraform -chdir=terraform-ec2 fmt -check
+          terraform -chdir=terraform-ec2 init -backend=false
+          terraform -chdir=terraform-ec2 validate
+
+      - name: Validate Ansible Playbooks syntax
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ansible python3-yaml
+          cd ansible
+          ansible-playbook --syntax-check playbooks/01-build-and-load.yml
+          ansible-playbook --syntax-check playbooks/02-deploy-stack.yml
+          ansible-playbook --syntax-check playbooks/03-verify-and-traffic.yml
+          ansible-playbook --syntax-check playbooks/04-deploy-ec2.yml
+
+      - name: Validate Kubernetes YAML syntax
+        run: |
+          python3 -c "
+          import glob, yaml
+          for f in sorted(glob.glob('k8s/*.yaml')):
+              with open(f) as fh:
+                  list(yaml.safe_load_all(fh))
+              print('Valid YAML:', f)
+          "
+
+  # ============================================================================
+  # STAGE 2: Build & Push Container Image to GitHub Container Registry (GHCR)
+  # ============================================================================
+  build_and_push_image:
+    name: "2. Build & Push Docker Image"
+    needs: ci_validate
+    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.action == 'deploy') }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push cloudpulse-web image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/cloudpulse-web:${{ github.sha }}
+            ghcr.io/${{ github.repository_owner }}/cloudpulse-web:latest
+
+  # ============================================================================
+  # STAGE 3: Provision AWS EC2 Infrastructure via Terraform
+  # ============================================================================
+  provision_ec2:
+    name: "3. Terraform Provision EC2"
+    needs: build_and_push_image
+    runs-on: ubuntu-latest
+    outputs:
+      instance_id: ${{ steps.tf_out.outputs.instance_id }}
+      public_ip: ${{ steps.tf_out.outputs.public_ip }}
+      security_group_id: ${{ steps.tf_out.outputs.security_group_id }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials (OIDC)
+        if: ${{ secrets.AWS_ROLE_ARN != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure AWS Credentials (Access Keys Fallback)
+        if: ${{ secrets.AWS_ROLE_ARN == '' && secrets.AWS_ACCESS_KEY_ID != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.8.0"
+
+      - name: Terraform Init & Apply EC2 Infrastructure
+        working-directory: terraform-ec2
+        env:
+          TF_VAR_aws_region: ${{ env.AWS_REGION }}
+          TF_VAR_allowed_cidr: ${{ vars.ALLOWED_CIDR || '0.0.0.0/0' }}
+          TF_VAR_key_name: ${{ vars.EC2_KEY_NAME || '' }}
+          TF_VAR_install_k3s: ${{ env.DEPLOY_MODE == 'k3s' }}
+        run: |
+          if [ -n "${{ vars.TF_STATE_BUCKET }}" ]; then
+            cat << 'EOF' > backend.tf
+          terraform {
+            backend "s3" {}
+          }
+          EOF
+            terraform init \
+              -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+              -backend-config="key=cloudpulse-ec2/terraform.tfstate" \
+              -backend-config="region=${{ env.AWS_REGION }}"
+          else
+            terraform init
+          fi
+
+          terraform apply -auto-approve
+
+      - name: Export Terraform Outputs
+        id: tf_out
+        working-directory: terraform-ec2
+        run: |
+          echo "instance_id=$(terraform output -raw instance_id)" >> "$GITHUB_OUTPUT"
+          echo "public_ip=$(terraform output -raw public_ip)" >> "$GITHUB_OUTPUT"
+          echo "security_group_id=$(terraform output -raw security_group_id)" >> "$GITHUB_OUTPUT"
+
+  # ============================================================================
+  # STAGE 4: Deploy App, Prometheus & Grafana via Ansible + Verify Health
+  # ============================================================================
+  deploy_and_verify:
+    name: "4. Ansible Deploy & Verify Stack"
+    needs: provision_ec2
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials (OIDC)
+        if: ${{ secrets.AWS_ROLE_ARN != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure AWS Credentials (Access Keys Fallback)
+        if: ${{ secrets.AWS_ROLE_ARN == '' && secrets.AWS_ACCESS_KEY_ID != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Install Ansible
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ansible
+
+      - name: Authorize temporary GitHub Runner IP in EC2 Security Group
+        id: sg_open
+        env:
+          SG_ID: ${{ needs.provision_ec2.outputs.security_group_id }}
+        run: |
+          RUNNER_IP="$(curl -s https://checkip.amazonaws.com)/32"
+          echo "runner_cidr=$RUNNER_IP" >> "$GITHUB_OUTPUT"
+          aws ec2 authorize-security-group-ingress --group-id "$SG_ID" --protocol tcp --port 22 --cidr "$RUNNER_IP" || true
+          aws ec2 authorize-security-group-ingress --group-id "$SG_ID" --protocol tcp --port 8080 --cidr "$RUNNER_IP" || true
+          aws ec2 authorize-security-group-ingress --group-id "$SG_ID" --protocol tcp --port 9090 --cidr "$RUNNER_IP" || true
+          aws ec2 authorize-security-group-ingress --group-id "$SG_ID" --protocol tcp --port 3000 --cidr "$RUNNER_IP" || true
+          aws ec2 authorize-security-group-ingress --group-id "$SG_ID" --protocol tcp --port 30091-30095 --cidr "$RUNNER_IP" || true
+
+      - name: Prepare SSH Key and Dynamic Ansible Inventory
+        env:
+          EC2_IP: ${{ needs.provision_ec2.outputs.public_ip }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/ec2_deploy.pem
+          chmod 600 ~/.ssh/ec2_deploy.pem
+
+          cat << EOF > ansible/inventory/ec2.ini
+          [ec2]
+          ${EC2_IP} ansible_user=ubuntu ansible_ssh_private_key_file=~/.ssh/ec2_deploy.pem
+          EOF
+
+          echo "Waiting for SSH on ${EC2_IP}..."
+          for i in $(seq 1 30); do
+            if ssh -o StrictHostKeyChecking=no -o ConnectTimeout=5 -i ~/.ssh/ec2_deploy.pem "ubuntu@${EC2_IP}" "echo ready" 2>/dev/null; then
+              break
+            fi
+            sleep 10
+          done
+
+      - name: Deploy Docker, Kubernetes (K3s), Prometheus & Grafana via Ansible
+        working-directory: ansible
+        run: |
+          ansible-playbook -i inventory/ec2.ini playbooks/04-deploy-ec2.yml \
+            -e "deploy_mode=${{ env.DEPLOY_MODE }}"
+
+      - name: Verify Live Endpoints & Generate Initial Grafana Traffic
+        working-directory: ansible
+        env:
+          EC2_IP: ${{ needs.provision_ec2.outputs.public_ip }}
+        run: |
+          if [ "${{ env.DEPLOY_MODE }}" = "compose" ]; then
+            APP_PORT=8080; PROM_PORT=9090; GRAF_PORT=3000
+          else
+            APP_PORT=30095; PROM_PORT=30091; GRAF_PORT=30092
+          fi
+
+          ansible-playbook playbooks/03-verify-and-traffic.yml \
+            -e "app_url=http://${EC2_IP}:${APP_PORT} prometheus_url=http://${EC2_IP}:${PROM_PORT} grafana_url=http://${EC2_IP}:${GRAF_PORT}"
+
+      - name: Revoke temporary GitHub Runner IP from EC2 Security Group
+        if: always() && steps.sg_open.outputs.runner_cidr != ''
+        env:
+          SG_ID: ${{ needs.provision_ec2.outputs.security_group_id }}
+          RUNNER_CIDR: ${{ steps.sg_open.outputs.runner_cidr }}
+        run: |
+          aws ec2 revoke-security-group-ingress --group-id "$SG_ID" --protocol tcp --port 22 --cidr "$RUNNER_CIDR" || true
+          aws ec2 revoke-security-group-ingress --group-id "$SG_ID" --protocol tcp --port 8080 --cidr "$RUNNER_CIDR" || true
+          aws ec2 revoke-security-group-ingress --group-id "$SG_ID" --protocol tcp --port 9090 --cidr "$RUNNER_CIDR" || true
+          aws ec2 revoke-security-group-ingress --group-id "$SG_ID" --protocol tcp --port 3000 --cidr "$RUNNER_CIDR" || true
+          aws ec2 revoke-security-group-ingress --group-id "$SG_ID" --protocol tcp --port 30091-30095 --cidr "$RUNNER_CIDR" || true
+
+      - name: Publish Live Dashboard URLs to Job Summary
+        env:
+          EC2_IP: ${{ needs.provision_ec2.outputs.public_ip }}
+          INSTANCE_ID: ${{ needs.provision_ec2.outputs.instance_id }}
+        run: |
+          if [ "${{ env.DEPLOY_MODE }}" = "compose" ]; then
+            APP_PORT=8080; PROM_PORT=9090; GRAF_PORT=3000
+          else
+            APP_PORT=30095; PROM_PORT=30091; GRAF_PORT=30092
+          fi
+          {
+            echo "## CloudPulse Deployment Successful"
+            echo "- **Instance ID**: \`${INSTANCE_ID}\`"
+            echo "- **Public IP**: \`${EC2_IP}\`"
+            echo "- **Runtime Mode**: \`${{ env.DEPLOY_MODE }}\`"
+            echo "- **Real-Time Website**: http://${EC2_IP}:${APP_PORT}"
+            echo "- **Prometheus UI**: http://${EC2_IP}:${PROM_PORT}"
+            echo "- **Grafana Dashboard**: http://${EC2_IP}:${GRAF_PORT} (admin / admin)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ============================================================================
+  # OPTIONAL STAGE: Tear Down EC2 Infrastructure (workflow_dispatch action=destroy)
+  # ============================================================================
+  destroy_ec2:
+    name: "Destroy EC2 Infrastructure"
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.action == 'destroy' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials (OIDC)
+        if: ${{ secrets.AWS_ROLE_ARN != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure AWS Credentials (Access Keys Fallback)
+        if: ${{ secrets.AWS_ROLE_ARN == '' && secrets.AWS_ACCESS_KEY_ID != '' }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.8.0"
+
+      - name: Terraform Destroy EC2
+        working-directory: terraform-ec2
+        env:
+          TF_VAR_aws_region: ${{ env.AWS_REGION }}
+          TF_VAR_allowed_cidr: ${{ vars.ALLOWED_CIDR || '0.0.0.0/0' }}
+          TF_VAR_key_name: ${{ vars.EC2_KEY_NAME || '' }}
+        run: |
+          if [ -n "${{ vars.TF_STATE_BUCKET }}" ]; then
+            cat << 'EOF' > backend.tf
+          terraform {
+            backend "s3" {}
+          }
+          EOF
+            terraform init \
+              -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+              -backend-config="key=cloudpulse-ec2/terraform.tfstate" \
+              -backend-config="region=${{ env.AWS_REGION }}"
+          else
+            terraform init
+          fi
+          terraform destroy -auto-approve
