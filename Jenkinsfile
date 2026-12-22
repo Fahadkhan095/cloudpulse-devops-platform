@@ -21,29 +21,29 @@ pipeline {
 
         stage('Docker Check') {
             steps {
-                sh 'docker version'
-                sh 'docker compose version'
+                bat 'docker version'
+                bat 'docker compose version'
             }
         }
 
         stage('Validate Compose') {
             steps {
                 echo 'Validating Docker Compose configuration...'
-                sh 'docker compose config -q'
+                bat 'docker compose config -q'
             }
         }
 
         stage('Build') {
             steps {
                 echo 'Building CloudPulse application...'
-                sh 'docker compose build cloudpulse-app'
+                bat 'docker compose build cloudpulse-app'
             }
         }
 
         stage('Deploy') {
             steps {
                 echo 'Deploying CloudPulse stack...'
-                sh 'docker compose up -d'
+                bat 'docker compose up -d'
             }
         }
 
@@ -51,7 +51,7 @@ pipeline {
             steps {
                 echo 'Checking application health...'
 
-                sh '''
+                bat '''
                     docker compose exec -T cloudpulse-app node -e "
                     require('http').get('http://127.0.0.1:8080/healthz', (res) => {
                         console.log('HTTP Status:', res.statusCode);
@@ -67,7 +67,7 @@ pipeline {
 
         stage('Container Status') {
             steps {
-                sh 'docker compose ps'
+                bat 'docker compose ps'
             }
         }
     }
