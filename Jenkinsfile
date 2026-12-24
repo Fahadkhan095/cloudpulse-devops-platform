@@ -47,24 +47,14 @@ pipeline {
             }
         }
 
-        stage('Verify Deployment') {
-            steps {
-                echo 'Checking application health...'
-
-                bat '''
-                    docker compose exec -T cloudpulse-app node -e "
-                    require('http').get('http://127.0.0.1:8080/healthz', (res) => {
-                        console.log('HTTP Status:', res.statusCode);
-                        process.exit(res.statusCode === 200 ? 0 : 1);
-                    }).on('error', (err) => {
-                        console.error(err.message);
-                        process.exit(1);
-                    });
-                    "
-                '''
-            }
-        }
-
+stage('Verify Deployment') {
+    steps {
+        echo 'Checking application health...'
+        bat '''
+            docker compose exec -T cloudpulse-app node -e "const http = require('http'); http.get('http://127.0.0.1:8080/healthz', (res) => { console.log('HTTP Status:', res.statusCode); process.exit(res.statusCode === 200 ? 0 : 1); }).on('error', (err) => { console.error(err.message); process.exit(1); });"
+        '''
+           }
+       }
         stage('Container Status') {
             steps {
                 bat 'docker compose ps'
